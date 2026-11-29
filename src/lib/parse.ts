@@ -470,12 +470,33 @@ const sameTitle = (a: string, b: string): boolean => {
   return common >= 2 && common / Math.min(A.size, B.size) >= 0.6
 }
 
+/**
+ * « **2. La prévision** : C'est le fait de… » : Word met parfois le titre numéroté (en gras) et son paragraphe dans le même paragraphe.
+ * Quand les titres voisins (« 1. », « 3. ») existent, c'est un vrai titre suivi de son texte : sans cela il manque au sommaire
+ * et la numérotation saute (1, 3, 4…).
+ */
+const RUNIN = /^\*\*(\d{1,2})\s*[.)]\s*([^*\n]{2,90}?)\*\*\s*[:：]?\s+(\S.{14,})$/
+function splitRunInHeads(lines: string[]): string[] {
+  const nums = new Set<number>(scan(lines).delim)
+  for (const l of lines) { const h = l.match(/^#{1,4}\s+\**(\d{1,2})[.)]\s/); if (h) nums.add(Number(h[1])) } // titres déjà marqués « ### 1. … »
+  const out: string[] = []
+  for (const l of lines) {
+    const m = l.trim().match(RUNIN)
+    if (m) {
+      const n = Number(m[1]), title = m[2].replace(/\s*[:：]\s*$/, '').trim()
+      if (title && words(title) <= 12 && (nums.has(n - 1) || nums.has(n + 1))) { out.push(`**${m[1]}. ${title}**`, '', m[3]); continue }
+    }
+    out.push(l)
+  }
+  return out
+}
+
 export function parse(src: string): Block[] {
   let lines = unflattenTables(alignColumns(joinCellLines(joinStray(stripToc(src.replace(/\r/g, '').split('\n').map(l => l.replace(/\s+$/, '')))))))
   const out: Block[] = []
   const lead = leadingTitle(lines)
   if (lead) { for (const x of lead.items) out.push({ t: 'title', text: x.text, sub: x.sub }); lines = lines.slice(lead.end) }
-  lines = markTitleRows(lines)
+  lines = splitRunInHeads(markTitleRows(lines))
   const hasBlank = lines.some(l => l.trim() === '')
   const explicit = lines.some(l => /^#{1,4}\s+\S/.test(l))
   const ctx = scan(lines)

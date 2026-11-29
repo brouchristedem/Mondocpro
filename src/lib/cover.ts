@@ -26,8 +26,63 @@ const isBodyHead = (t: string) => { const k = kindOf(t); return k !== null && k 
 const EXTRA = /^([A-ZÀ-Ý][^:：]{1,32}?)\s*[:：]\s*(\S.{0,100})$/
 const unq = (t: string) => t.trim().replace(/^[«"“'‘]+|[»"”'’]+$/g, '').trim()
 
+/** Marqueurs écrits par l'import Word autour de la page de garde du document (voir importDocx.ts) : jamais visibles, ils sortent du texte. */
+const COVER_OPEN = '@@COVER@@', COVER_CLOSE = '@@/COVER@@'
+/** Pages de garde sans étiquettes : « EXAMEN SEQUENCE 1 », « LICENCE 3 LOGISTIQUE X » (le titre, lui, est la 1re ligne libre). */
+const KIND_U = /^(m[ée]moire|rapport|th[èe]se|projet|dossier|travail|expos[ée]|atelier|livrable|devoir|tp|td|cas pratique|[ée]tude de cas|compte[- ]rendu|note de synth[èe]se|portfolio|journal de stage|examen|partiel|contr[ôo]le|[ée]valuation|interrogation|composition|s[ée]minaire|fiche)\b/i
+const GROUP_U = /\b(licence|master|bts|dut|dts|bachelor|doctorat|ing[ée]nieur|cycle|promotion|fili[èe]re|classe|niveau|l[1-3]|m[12])\b/i
+/** « BROU YAO CHRIST EDEM », « Awa Koné » : 2 à 5 mots, des lettres seulement, chaque mot commence par une majuscule (sauf « de », « du », « la »…). */
+const PARTICLE = /^(de|du|la|le|van|von|da|dos|di|el|al|bin|ben)$/i
+const looksName = (t: string) => {
+  const w = t.split(/\s+/)
+  return /^[A-Za-zÀ-ÿ'’. -]+$/.test(t) && w.length >= 2 && w.length <= 5 && t.length <= 50 && w.every(x => /^[A-ZÀ-ÝŒ]/.test(x) || PARTICLE.test(x))
+}
+
+/**
+ * Range les lignes d'une page de garde dans les champs du site. Les lignes avec étiquette (« Thème : », « Présenté par : »…) sont lues comme
+ * dans le texte collé ; les autres (page de garde Word sans étiquettes) par leur contenu : type de document (« EXAMEN… »), filière
+ * (« LICENCE 3… »), établissement, année ; la 1re ligne restante est le titre, la suivante qui ressemble à un nom est l'auteur,
+ * le reste va dans « Autres lignes ». Chaque ligne trouve sa place : rien ne disparaît.
+ */
+export function coverFromLines(raw: string[]): Detected['cover'] | null {
+  const lines = raw.map(l => unq(l.replace(/\*+/g, ' ').replace(/\s+/g, ' ')).trim()).filter(Boolean)
+  if (!lines.length) return null
+  const c: Detected['cover'] = {}
+  const free: string[] = []
+  for (const t of lines) {
+    let m: RegExpMatchArray | null
+    if ((m = t.match(TITLE))) c.title = unq(m[1])
+    else if ((m = t.match(SUPERVISOR_NC))) c.supervisor = unq(m[1])
+    else if ((m = t.match(AUTHOR_NC))) c.author = unq(m[1])
+    else if ((m = t.match(SUPERVISOR))) c.supervisor = unq(m[1])
+    else if ((m = t.match(AUTHOR))) c.author = unq(m[1])
+    else if ((m = t.match(GROUP))) c.group = unq(m[1])
+    else if ((m = t.match(SCHOOL_LBL))) c.school = unq(m[1])
+    else if ((m = t.match(YEAR)) && t.length < 60 && !t.replace(m[1], '').replace(/ann[ée]e|acad[ée]mique|universitaire|scolaire|session|[:：\s]/gi, '')) c.year = m[1].replace(/\s+/g, '').replace('/', '-')
+    else if (SCHOOL.test(t) && !c.school && t.length < 120) c.school = t
+    else if (KIND_U.test(t) && t.length < 70 && !c.kind) c.kind = t.toUpperCase()
+    else if (GROUP_U.test(t) && t.length < 70 && !c.group) c.group = t
+    else free.push(t)
+  }
+  if (!c.title && free.length) c.title = free.shift()
+  if (!c.author) { const k = free.findIndex(looksName); if (k >= 0) c.author = free.splice(k, 1)[0] }
+  if (free.length) c.extras = free
+  return c
+}
+
 export function extractCover(src: string): Detected {
-  const lines = stripToc(src.replace(/\r/g, '').split('\n'))
+  const all = src.replace(/\r/g, '').split('\n')
+  // page de garde repérée par l'import Word (tout ce qui précède le 1er saut de page)
+  const open = all.findIndex(l => l.trim() === COVER_OPEN)
+  if (open >= 0) {
+    const close = all.findIndex((l, i) => i > open && l.trim() === COVER_CLOSE)
+    const rest = (close > open ? [...all.slice(0, open), ...all.slice(close + 1)] : all.filter(l => l.trim() !== COVER_OPEN)).join('\n')
+    const found = close > open ? coverFromLines(all.slice(open + 1, close)) : null
+    if (!found) return extractCover(close > open ? [...all.slice(open + 1, close), '', rest].join('\n') : rest)
+    const inner = extractCover(rest)
+    return { cover: { ...inner.cover, ...found }, body: inner.body.replace(/^\s+/, '') }
+  }
+  const lines = stripToc(all)
   const cover: Detected['cover'] = {}
   let end = -1
   for (let i = 0; i < Math.min(lines.length, 40); i++) {
@@ -86,6 +141,7 @@ export const BLANK_COVER_INFO = { school: '', kind: '', title: '', author: '', g
 export function adoptCover(t: string, base: Settings, fresh = false): { text: string; s: Settings } {
   const b: Settings = fresh ? { ...base, cover: { ...base.cover, ...BLANK_COVER_INFO } } : base
   const m = extractCover(t)
-  if (!Object.keys(m.cover).length) return { text: t, s: b }
+  // rien trouvé : le texte reste tel quel (seuls d'éventuels marqueurs de l'import Word sont retirés)
+  if (!Object.keys(m.cover).length) return { text: t.includes('@@') ? t.split('\n').filter(l => l.trim() !== COVER_OPEN && l.trim() !== COVER_CLOSE).join('\n') : t, s: b }
   return { text: m.body, s: { ...b, cover: { ...b.cover, ...m.cover, enabled: true } } }
 }

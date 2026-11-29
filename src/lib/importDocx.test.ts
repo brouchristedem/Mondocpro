@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import JSZip from 'jszip'
 import { importDocx, ImportError } from './importDocx'
 import { parse } from './parse'
+import { adoptCover } from './cover'
+import { DEFAULTS } from './types'
 
 const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
 const P = (t: string, pPr = '') => `<w:p><w:pPr>${pPr}</w:pPr><w:r><w:t xml:space="preserve">${t}</w:t></w:r></w:p>`
@@ -32,6 +34,22 @@ async function main() {
   // sommaire Word (champ TOC) et son titre : retirés
   const toc = await importDocx(await make(P('Table des matières') + '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> TOC \\o "1-3" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>Intro 3</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>' + P('Vrai texte.')))
   assert.equal(toc.text, 'Vrai texte.')
+  // gras découpé par Word (« 2 » gras, « . » gras+italique, espace italique, « La prévision » gras) : un seul titre en gras, jamais « **2****.** »
+  const R = (t: string, rPr = '') => `<w:r><w:rPr>${rPr}</w:rPr><w:t xml:space="preserve">${t}</w:t></w:r>`
+  const frag = await importDocx(await make('<w:p>' + R('2', '<w:b/>') + R('.', '<w:b/><w:i/>') + R(' ', '<w:i/>') + R('La prévision', '<w:b/>') + R(' : C’est le fait d’analyser les besoins futurs de l’entreprise.') + '</w:p>'))
+  assert.ok(frag.text.startsWith('**2. La prévision** :'), frag.text)
+  // page de garde Word sans étiquettes (lignes courtes avant le 1er saut de page) : rangée dans les champs, jamais dans les titres ni dans le texte
+  const PB = '<w:p><w:r><w:br w:type="page"/></w:r></w:p>'
+  const long = 'Texte du devoir à rendre. '.repeat(12)
+  const gd = await importDocx(await make(P('GESTION DES STOCKS') + P('EXAMEN SEQUENCE 1') + P('JEAN KOUA PAUL') + P('LICENCE 3 LOGISTIQUE X') + PB + P(long)))
+  const gc = adoptCover(gd.text, DEFAULTS, true)
+  assert.deepEqual([gc.s.cover.title, gc.s.cover.kind, gc.s.cover.author, gc.s.cover.group, gc.s.cover.enabled], ['GESTION DES STOCKS', 'EXAMEN SEQUENCE 1', 'JEAN KOUA PAUL', 'LICENCE 3 LOGISTIQUE X', true])
+  assert.ok(!gc.text.includes('@@') && gc.text.startsWith('Texte du devoir') && !gc.text.includes('GESTION'))
+  // une 1re page faite de vraies phrases, ou un document d'une seule page, n'est PAS une page de garde
+  const np = await importDocx(await make(P('Une phrase complète qui finit par un point pour le test.') + P('Une autre phrase complète pour ce test.') + PB + P(long)))
+  assert.ok(!np.text.includes('@@COVER@@'))
+  const one = await importDocx(await make(P('TITRE') + P('AUTEUR') + P('Court.') + PB))
+  assert.ok(!one.text.includes('@@COVER@@') && one.text.includes('TITRE'))
   // erreurs claires
   await assert.rejects(() => importDocx(new Uint8Array([1, 2, 3, 4])), ImportError)
   await assert.rejects(() => importDocx(new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0, 0])), /\.doc/)

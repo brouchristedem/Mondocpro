@@ -253,3 +253,14 @@ assert.deepEqual(td.filter(b => b.t === 'h').map(b => b.level), [1, 1, 1, 1, 1, 
 assert.equal(td.find(b => b.t === 'table')!.caption, 'Récapitulatif')
 assert.deepEqual(td.filter(b => b.t === 'table').map(b => `${b.rows!.length}x${b.rows![0].length}`), ['3x3', '3x6', '3x4'])
 console.log('tableaux : toutes les façons de coller : OK')
+
+// titre numéroté en gras dont le texte suit sur la même ligne (Word) : vrai titre + paragraphe, la numérotation 1, 2, 3 ne saute plus
+const ri = parse(['**1. Planification**', '', 'Texte un.', '', '**2. La prévision** : C’est le fait d’analyser les besoins futurs de l’entreprise.', '', '**3. Nomenclature**', '', 'Texte trois.'].join('\n')) as Any[]
+assert.deepEqual(ri.filter(b => b.t === 'h').map(b => b.text), ['1. Planification', '2. La prévision', '3. Nomenclature'])
+assert.ok(ri.some(b => b.t === 'p' && b.text!.startsWith('C’est le fait')))
+// sans titres voisins numérotés, une ligne « **Définition** : texte » reste un paragraphe
+assert.equal((parse('**2. Note** : un simple paragraphe de texte qui continue.') as Any[]).some(b => b.t === 'h'), false)
+// même chose quand les titres voisins sont déjà marqués « ### » (document réimporté)
+const rj = parse(['### 1. Planification', '', 'Texte un.', '', '**2. La prévision** : C’est le fait d’analyser les besoins futurs de l’entreprise.', '', '### 3. Nomenclature', '', 'Texte trois.'].join('\n')) as Any[]
+assert.deepEqual(rj.filter(b => b.t === 'h').map(b => b.text), ['1. Planification', '2. La prévision', '3. Nomenclature'])
+console.log('titres en gras suivis de texte : OK')

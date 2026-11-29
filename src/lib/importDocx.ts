@@ -40,6 +40,8 @@ interface Ctx {
   suppressed: boolean
   images: number; charts: number; diagrams: number; other: number
   headingStyles: boolean
+  /** Nombre d'éléments qui précèdent le 1er saut de page du document (page de garde probable) ; -1 = saut au milieu d'un paragraphe : on ne devine rien. */
+  cut?: number
 }
 
 const on = (e?: XEl): boolean => !!e && !['0', 'false', 'off'].includes((e.a['w:val'] ?? '').toLowerCase())
@@ -290,13 +292,16 @@ function walk(ctx: Ctx, el: XEl, base: Base, out: Seg[], extra: Item[]) {
 const clean = (t: string) => t.replace(/[​⁠‎‏﻿]/g, '')
 /** Segments → texte avec ** (gras) et * (italique), les espaces restant hors des marques. */
 function render(segs: Seg[], plain = false): string {
+  const cl: Seg[] = []
+  for (const s of segs) { const t = clean(s.t); if (t) cl.push({ t, b: s.b, i: s.i }) }
+  // un espace (ou un point) isolé entre deux morceaux en gras fait partie du gras : « 2 », « . », « La prévision » = « **2. La prévision** » (et non « **2****.** **La prévision** »)
+  for (let k = 1; k < cl.length - 1; k++) if (!cl[k].t.trim() && cl[k - 1].b && cl[k + 1].b) cl[k] = { ...cl[k], b: true }
   const merged: Seg[] = []
-  for (const s of segs) {
-    const t = clean(s.t)
-    if (!t) continue
+  for (const s of cl) {
     const last = merged[merged.length - 1]
-    if (last && last.b === s.b && last.i === s.i) last.t += t
-    else merged.push({ t, b: s.b, i: s.i })
+    // en gras, l'italique ne change rien au résultat (seul « ** » est écrit) : les morceaux se recollent
+    if (last && last.b === s.b && (s.b || last.i === s.i)) last.t += s.t
+    else merged.push({ ...s })
   }
   let out = ''
   for (const s of merged) {
@@ -428,7 +433,32 @@ function tableItems(ctx: Ctx, tbl: XEl): Item[] {
   return [{ k: 'table', lines: out, flat }]
 }
 
-function blocks(ctx: Ctx, nodes: (XEl | string)[]): Item[] {
+
+/**
+ * Saut de page voulu par un paragraphe : « before » (saut de page avant), « after » (saut dans le texte ou fin de section),
+ * « mixed » (du texte suit le saut dans le même paragraphe : on ne devine rien). Les zones de texte et dessins sont ignorés.
+ */
+function pageBreakOf(p: XEl): 'before' | 'after' | 'mixed' | null {
+  const pPr = kid(p, 'w:pPr')
+  if (on(kid(pPr, 'w:pageBreakBefore'))) return 'before'
+  let br = false, after = false
+  const look = (e: XEl) => {
+    for (const c of e.c) {
+      if (!isEl(c)) continue
+      if (['w:txbxContent', 'w:drawing', 'w:pict', 'w:object', 'mc:AlternateContent'].includes(c.n)) continue
+      if (c.n === 'w:br' && attr(c, 'w:type') === 'page') br = true
+      else if (c.n === 'w:t') { if (br && textOf(c).trim()) after = true }
+      else look(c)
+    }
+  }
+  look(p)
+  if (br) return after ? 'mixed' : 'after'
+  const sp = kid(pPr, 'w:sectPr')
+  if (sp && attr(kid(sp, 'w:type'), 'w:val') !== 'continuous') return 'after'
+  return null
+}
+
+function blocks(ctx: Ctx, nodes: (XEl | string)[], top = false): Item[] {
   const out: Item[] = []
   const dropTitle = () => {
     const last = out[out.length - 1]
@@ -437,12 +467,23 @@ function blocks(ctx: Ctx, nodes: (XEl | string)[]): Item[] {
   for (const el of nodes) {
     if (!isEl(el)) continue
     switch (el.n) {
-      case 'w:p': for (const it of paragraph(ctx, el)) { if (it.k === 'toc') dropTitle(); else out.push(it) } break
+      case 'w:p': {
+        const before = out.length
+        for (const it of paragraph(ctx, el)) { if (it.k === 'toc') dropTitle(); else out.push(it) }
+        if (top && ctx.cut === undefined) {
+          const k = pageBreakOf(el)
+          if (k === 'before') ctx.cut = before
+          else if (k === 'after') ctx.cut = out.length
+          else if (k === 'mixed') ctx.cut = -1
+        }
+        break
+      }
       case 'w:tbl': out.push(...tableItems(ctx, el)); break
       case 'w:sdt': {
         const gal = attr(kid(kid(kid(el, 'w:sdtPr'), 'w:docPartObj'), 'w:docPartGallery'), 'w:val') ?? ''
         if (/table of contents|table des mati/i.test(gal)) { dropTitle(); break }
         out.push(...blocks(ctx, kid(el, 'w:sdtContent')?.c ?? []))
+        if (top && ctx.cut === undefined && /cover/i.test(gal)) ctx.cut = out.length // page de garde « toute faite » de Word
         break
       }
       case 'w:del': case 'w:moveFrom': case 'w:sectPr': break
@@ -455,6 +496,30 @@ function blocks(ctx: Ctx, nodes: (XEl | string)[]): Item[] {
 }
 
 /* ------------------------------------------------------------------ assemblage */
+
+/**
+ * Page de garde : ce qui précède le 1er saut de page, si ce sont seulement quelques lignes courtes (titre, type de document, nom, filière…)
+ * et que le vrai texte suit. Rien n'est jamais perdu : le parseur de page de garde (cover.ts) range chaque ligne dans un champ ou « autres lignes ».
+ */
+const COVER_OPEN = '@@COVER@@', COVER_CLOSE = '@@/COVER@@'
+function takeCover(items: Item[], cut: number | undefined): string[] | null {
+  if (cut === undefined || cut < 2 || cut > 12 || cut >= items.length) return null
+  const wc = (t: string) => (t.match(/\S+/g) ?? []).length
+  let total = 0
+  const lines: string[] = []
+  for (const it of items.slice(0, cut)) {
+    if (it.k !== 'p' && it.k !== 'h') return null
+    const t = it.text.replace(/\*+/g, '').replace(/\s+/g, ' ').trim()
+    const n = wc(t)
+    if (!t || t.length > 130 || n > 14 || (/[.!?]$/.test(t) && n > 6)) return null // une vraie phrase : ce n'est pas une page de garde
+    total += n
+    lines.push(t)
+  }
+  if (total > 60) return null
+  const rest = items.slice(cut).reduce((a, it) => a + ('text' in it ? wc(it.text) : it.k === 'table' ? 10 : 0), 0)
+  return rest >= 30 ? lines : null // le vrai texte doit suivre (sinon tout le document tient sur une page : ce n'est pas une page de garde)
+}
+
 
 function emit(items: Item[]): string {
   const lines: string[] = []
@@ -565,7 +630,9 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<Import
   }
 
   const body = kid(doc, 'w:body') ?? doc
-  const items = blocks(ctx, body.c)
+  const items = blocks(ctx, body.c, true)
+  const cover = takeCover(items, ctx.cut)
+  if (cover) items.splice(0, ctx.cut!, { k: 'p', text: [COVER_OPEN, ...cover, COVER_CLOSE].join('\n') })
   if (ctx.notes.length) {
     items.push({ k: 'p', text: '**Notes de bas de page**' })
     ctx.notes.forEach((t, i) => items.push({ k: 'p', text: `[${i + 1}] ${t}` }))
@@ -574,7 +641,7 @@ export async function importDocx(data: ArrayBuffer | Uint8Array): Promise<Import
   if (!text) throw new ImportError('Ce document Word ne contient pas de texte à reprendre.')
 
   const stats = {
-    words: (text.match(/\S+/g) ?? []).length,
+    words: (text.replace(/@@\/?COVER@@/g, ' ').match(/\S+/g) ?? []).length,
     headings: items.filter(i => i.k === 'h').length,
     tables: items.filter(i => i.k === 'table').length,
     lists: items.filter(i => i.k === 'li' || i.k === 'n').length,
