@@ -14,7 +14,7 @@ export default function AboutDialog({ onClose }: { onClose: () => void }) {
         <p>mondocpro met en forme vos documents académiques : page de garde, sommaire, pagination et tableaux. Vous obtenez un fichier Word propre, ou un PDF, prêt à être remis. mondocpro est gratuit pour le moment. Vous vous connectez avec Google ou un lien reçu par e-mail, sans mot de passe : chaque document est enregistré dans votre compte, visible par vous seul, et retrouvé sur tous vos appareils.</p>
         <a className="btn" href={WA_URL} target="_blank" rel="noopener noreferrer">Écrire sur WhatsApp</a>
         <a className="btn ghost" href={TEL_URL}>Appeler {PHONE_SHOW}</a>
-        <p className="tiny"><a href="https://portfolio-christedem.vercel.app" target="_blank" rel="noopener noreferrer">Mon portfolio</a> · Un site Edem Digital Group</p>
+        <p className="tiny"><a href="https://portfolio-christedem.vercel.app" target="_blank" rel="noopener noreferrer">Mon portfolio</a> · Un site créé par Christ Edem</p>
       </div>
     </div>
   )
